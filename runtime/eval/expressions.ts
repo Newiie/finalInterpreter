@@ -1,9 +1,7 @@
-import { env } from "process";
 import { AssignmentExpr, BinaryExpr, Block, Identifier, IfStmt, UnaryExpr, WhileStmt } from "../../frontend/ast.ts";
-import { TokenType } from "../../frontend/lexer.ts";
 import Environment from "../environment.ts";
 import { evaluate } from "../interpreter.ts";
-import { BooleanVal, FloatVal, MK_NULL, NumberVal, RuntimeVal } from "../values.ts";
+import { BooleanVal, coerce, MK_NULL, NumberVal, RuntimeVal, typeName } from "../values.ts";
 
 function eval_numeric_binary_expr(
   lhs: NumberVal,
@@ -26,8 +24,11 @@ function eval_numeric_binary_expr(
     case "/":
       if (rhs.value === 0) throw new Error("Math Error: can't divide by 0");
       result = lhs.value / rhs.value;
+      // INT / INT is whole-number division: 7 / 2 is 3.
+      if (!decimals) result = Math.trunc(result);
       break;
     case "%":
+      if (rhs.value === 0) throw new Error("Math Error: can't take the remainder of a division by 0");
       result = lhs.value % rhs.value;
       break;
     case "<>":
@@ -59,9 +60,17 @@ function eval_numeric_binary_expr(
   }
 }
 
+/** Evaluates an IF or WHILE condition, which must be a BOOL. */
+function eval_condition(condition: IfStmt["condition"], env: Environment, statement: string): boolean {
+  const result = evaluate(condition, env);
+  if (result.type !== "boolean") {
+    throw new Error(`${statement} condition must be a BOOL value, got ${typeName(result.type)}.`);
+  }
+  return (result as BooleanVal).value;
+}
+
 export function eval_if_stmt(stmt: IfStmt, env: Environment): RuntimeVal {
-  const condition = evaluate(stmt.condition, env) as BooleanVal;
-  if (condition.value) {
+  if (eval_condition(stmt.condition, env, "IF")) {
     return evaluate(stmt.thenBranch, env);
   } else if (stmt.elseBranch) {
     return evaluate(stmt.elseBranch, env);
@@ -71,18 +80,9 @@ export function eval_if_stmt(stmt: IfStmt, env: Environment): RuntimeVal {
 
 export function eval_while_stmt(stmt: WhileStmt, env: Environment): RuntimeVal {
   let result: RuntimeVal = MK_NULL();
-  // console.log("JUST CHECKING")
-  let condition = (evaluate(stmt.condition, env) as BooleanVal).value
-  // console.log("COND ", condition)
-  let ctr = 1
-  while (condition) {
-      result = evaluate(stmt.body, env);
-      condition = evaluate(stmt.condition, env).value as BooleanVal
-      // console.log("RES ", result)
-      // console.log("COND ", condition)
-      // if (ctr == 10) break;
-      // ctr++
-    }
+  while (eval_condition(stmt.condition, env, "WHILE")) {
+    result = evaluate(stmt.body, env);
+  }
   return result;
 }
 
@@ -107,9 +107,6 @@ export function eval_logical_expr(
     case "OR":
       result =  lhs.value || rhs.value;
       break;
-    case "NOT":
-      result = !lhs.value;
-      break;
     default:
       throw `Unknown logical operator ${operator}`;
   }
@@ -126,45 +123,65 @@ export function eval_binary_expr(
 ):  RuntimeVal {
   const lhs = evaluate(binop.left, env);
   const rhs = evaluate(binop.right, env);
-  // console.log("BINOP ", binop)
-  let lhsType
-  // const lhsType = env.lookupVar((lhs as Identifier).symbol)
-  if (binop.left.kind == "Identifier") {
-    // console.log("ITS IDENTIFIER", binop.left)
-    lhsType = env.lookupVar(binop.left.symbol)
-    // console.log("LHS TYPE NUMBER", lhsType)
-  }
-  if ((lhs.type == "number" || lhs.type == "float") && (rhs.type == "number" || rhs.type == "float")) {
+  const operator = binop.operator;
+  const isNumeric = (val: RuntimeVal) => val.type == "number" || val.type == "float";
 
+  // AND / OR work on two BOOLs
+  if (operator == "AND" || operator == "OR") {
+    if (lhs.type != "boolean" || rhs.type != "boolean") {
+      throw new Error(
+        `Operator ${operator} needs BOOL values on both sides, got ${typeName(lhs.type)} and ${typeName(rhs.type)}.`
+      );
+    }
+    return eval_logical_expr(lhs as BooleanVal, rhs as BooleanVal, operator);
+  }
+
+  // Arithmetic and comparison of numbers. Mixing INT and FLOAT gives a FLOAT.
+  if (isNumeric(lhs) && isNumeric(rhs)) {
     return eval_numeric_binary_expr(
       lhs as NumberVal,
       rhs as NumberVal,
-      binop.operator,
+      operator,
       lhs.type === "float" || rhs.type === "float"
-    );
-  }  else if (lhs.type == "boolean" || rhs.type == "boolean")  {
-    return eval_logical_expr(
-      lhs as BooleanVal,
-      rhs as BooleanVal,
-      binop.operator, 
     );
   }
 
-  // One or both are NULL
-  return MK_NULL();
+  // Two CHARs or two BOOLs can be compared for equality
+  if (
+    (operator == "==" || operator == "<>") &&
+    lhs.type == rhs.type &&
+    (lhs.type == "char" || lhs.type == "boolean")
+  ) {
+    const same = lhs.value === rhs.value;
+    return { value: operator == "==" ? same : !same, type: "boolean" };
+  }
+
+  throw new Error(
+    `Operator ${operator} cannot be applied to ${typeName(lhs.type)} and ${typeName(rhs.type)}.`
+  );
 }
 
 export function eval_unary_expr(expr: UnaryExpr, env: Environment): RuntimeVal {
   const operand = evaluate(expr.operand, env);
-  
-  if (expr.operator === TokenType.Not) {
+
+  if (expr.operator === "NOT") {
     if (operand.type !== "boolean") {
-      throw new Error(`Operator 'NOT' can only be applied to boolean values. Got ${operand.type}.`);
+      throw new Error(`Operator NOT cannot be applied to ${typeName(operand.type)}.`);
     }
     return {
       value: !operand.value,
       type: "boolean",
     } as BooleanVal;
+  }
+
+  if (expr.operator === "-" || expr.operator === "+") {
+    if (operand.type !== "number" && operand.type !== "float") {
+      throw new Error(`Operator ${expr.operator} cannot be applied to ${typeName(operand.type)}.`);
+    }
+    return {
+      value: expr.operator === "-" ? -operand.value : operand.value,
+      type: operand.type,
+    };
   }
 
   throw new Error(`Unsupported unary operator ${expr.operator}`);
@@ -184,60 +201,12 @@ export function eval_assignment(node: AssignmentExpr, env: Environment): Runtime
     if (node.assignee.kind != "Identifier") {
         throw `Invalid assignment expr ${JSON.stringify(node.assignee)}`
     }
-    // console.log("NODE", node)
-    
-    if ((node.assignee as Identifier).dataType == "DEFINED") {
-      // console.log("LOOK UP ", env.lookupVar((node.assignee as Identifier).symbol))
-      switch(env.lookupVar((node.assignee as Identifier).symbol).type) {
-        case "char":
-          (node.assignee as Identifier).dataType = "CharacterLiteral"
-          break;
-        case "string":
-          (node.assignee as Identifier).dataType = "StringLiteral"
-          break;
-        case "boolean":
-          (node.assignee as Identifier).dataType = "BooleanLiteral"
-          break;
-        case "number":
-          (node.assignee as Identifier).dataType = "IntegerLiteral"
-          break;
-        case "float":
-          (node.assignee as Identifier).dataType = "FloatLiteral"
-          break;
-
-      }
-    } 
-    // console.log("NODE", node)
-    if ((node.assignee as Identifier).dataType == "FloatLiteral" && node.value.kind == "IntegerLiteral" 
-    || (node.assignee as Identifier).dataType == "IntegerLiteral" && node.value.kind == "FloatLiteral" ) {
-      // console.log("CHECK 2")
-      const varname = (node.assignee as Identifier).symbol
-      return env.assignVar(varname, evaluate(node.value, env))
-    } 
-
-    // console.log("CHECk 3")
-    if ((node.value.kind == "Identifier") && (env.lookupVar((node.value as Identifier).symbol).type === env.lookupVar((node.assignee as Identifier).symbol).type)) {
-    } else if (node.assignee.dataType == "BooleanLiteral" && node.value.kind == "StringLiteral") {
-    }else if (((node.assignee as Identifier).dataType != node.value.kind ) && node.value.kind != "AssignmentExpr" && node.value.kind != "BinaryExpr"
-  
-    ) throw `Data Type mismatch ${(node.assignee as Identifier).dataType} not equal to ${node.value.kind}`
 
     const varname = (node.assignee as Identifier).symbol
-    const nodeValue = evaluate(node.value, env)
-    // console.log("NODE VAL ", nodeValue, node.assignee)
+    // Looked up first so assigning to an undeclared variable fails before anything runs.
+    const declaredType = env.typeOf(varname)
+    const value = evaluate(node.value, env)
 
-    // check if they are the same
-    switch(node.assignee.dataType) {
-      case "BooleanLiteral":
-        if (nodeValue.type != "boolean") throw "Error: Data Type mistmatch"
-        break;
-      case "IntegerLiteral":
-        if (nodeValue.type != "number" && nodeValue.type != "float") throw "Error: Data Type mistmatch"
-        nodeValue.value = parseInt(nodeValue.value)
-        break;
-      case "CharacterLiteral":
-        if (nodeValue.type != "char") throw "Error: Data Type mistmatch"
-        break;
-    }
-    return env.assignVar(varname, nodeValue)
+    // The variable keeps its declared type; the value is converted to fit or rejected.
+    return env.assignVar(varname, coerce(declaredType, value, varname))
 }

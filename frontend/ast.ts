@@ -50,7 +50,8 @@ export interface AssignmentExpr extends Expr {
 
 export interface UnaryExpr extends Expr {
     kind: "UnaryExpr";
-    operator: TokenType;
+    /** "NOT", "-" or "+" */
+    operator: string;
     operand: Expr;
 }
 
@@ -81,7 +82,6 @@ export interface BinaryExpr extends Expr {
 export interface Identifier extends Expr {
     kind: "Identifier";
     symbol: string;
-    dataType: string
   }
 
 export interface IntegerLiteral extends Expr {
@@ -96,7 +96,7 @@ export interface FloatLiteral extends Expr {
 
 export interface NewLine extends Expr {
     kind: "NewLine"
-    value: "\n"
+    value: string
 }
 
 export interface EscapeLiteral extends Expr {

@@ -7,6 +7,9 @@ import {
   CharVal,
   StringVal,
   BooleanVal,
+  ValueType,
+  formatValue,
+  typeName,
 } from "./values.ts";
 import {
   AssignmentExpr,
@@ -40,7 +43,7 @@ import {
   eval_block,
   eval_while_stmt,
 } from "./eval/expressions.ts";
-import { error } from "console";
+import { getHost } from "./io.ts";
 
 export function evaluate(astNode: Stmt, env: Environment): RuntimeVal {
   // console.log("BINOP ", astNode)
@@ -113,124 +116,74 @@ export function evaluate(astNode: Stmt, env: Environment): RuntimeVal {
     case "Scan":
       return eval_scan(astNode as Scan, env);
     default:
-      console.error(
-        "This AST Node has not yet been setup for interpretation.",
-        astNode
+      throw new Error(
+        `This AST Node has not yet been setup for interpretation: ${(astNode as Stmt)?.kind}`
       );
-      process.exit(0);
   }
 }
 
 function eval_display(Node: Display, env: Environment): RuntimeVal {
   let outputString = "";
-  let i = 0;
-  let length = Node.value.length;
-  for (i = 0; i < length; i++) {
-    if (Node.value[i].kind === "BinaryExpr") {
-      outputString += eval_binary_expr(Node.value[i] as BinaryExpr, env).value;
-    } else if (Node.value[i].kind === "Identifier") {
-      const newStmt = Node.value[i] as Identifier;
-      const vara = env.lookupVar(newStmt.symbol) as NumberVal;
-      const value = vara.value;
-      outputString += value !== undefined ? value : "undefined";
-    } else if (Node.value[i].kind === "StringLiteral") {
-      const newStmt = Node.value[i] as StringLiteral;
-      outputString += newStmt.value;
-    } else if (Node.value[i].kind === "EscapeLiteral") {
-      const newStmt = Node.value[i] as EscapeLiteral;
-      outputString += newStmt.value;
-    } else if (Node.value[i].kind === "NewLine") {
-      outputString += "\n";
+  for (const item of Node.value) {
+    switch (item.kind) {
+      case "NewLine":
+        outputString += "\n";
+        break;
+      case "EscapeLiteral":
+        outputString += (item as EscapeLiteral).value;
+        break;
+      case "StringLiteral":
+        // Text in double quotes is printed exactly as written.
+        outputString += (item as StringLiteral).value;
+        break;
+      default:
+        // Anything else is a value: a variable, a number, a CHAR or an expression.
+        outputString += formatValue(evaluate(item, env));
     }
-    // else {
-    //   // Handle other kinds of statements if needed
-    // }
-    // if ()
   }
-  process.stdout.write(outputString); // Output the constructed string
+  getHost().write(outputString); // Output the constructed string
   return { type: "display", value: "success" } as DisplayVal;
 }
 
+/** Turns one typed-in SCAN value into a value of the variable's declared type. */
+function parse_scan_input(text: string, type: ValueType): RuntimeVal {
+  switch (type) {
+    case "number":
+      if (/^[+-]?\d+$/.test(text)) return { value: parseInt(text), type: "number" } as NumberVal;
+      break;
+    case "float":
+      if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) return { value: parseFloat(text), type: "float" } as FloatVal;
+      break;
+    case "char":
+      if (text.length === 1) return { value: text, type: "char" } as CharVal;
+      break;
+    case "boolean":
+      // TRUE and FALSE are accepted with or without double quotes
+      if (text === "TRUE" || text === '"TRUE"') return { value: true, type: "boolean" } as BooleanVal;
+      if (text === "FALSE" || text === '"FALSE"') return { value: false, type: "boolean" } as BooleanVal;
+      break;
+  }
+  throw new Error(`Invalid input. '${text}' is not a valid ${typeName(type)} value.`);
+}
+
 function eval_scan(node: Scan, env: Environment): RuntimeVal {
-  const input = prompt(
+  // Checked before asking, so an undeclared variable fails without prompting.
+  const types = node.variables.map((variable) => env.typeOf(variable.symbol));
+
+  const input = getHost().read(
     `Enter values for ${node.variables.map((v) => v.symbol).join(", ")}:`
   )
     ?.split(",")
     .map((val) => val.trim());
 
-  if (input && input.length === node.variables.length) {
-    // console.log("EVAL SCAN IF");
-    node.variables.forEach((variable, index) => {
-      let value: RuntimeVal;
-      switch (variable.dataType) {
-        case "IntegerLiteral":
-          value = {
-            value: parseInt(input[index]),
-            type: "number",
-          } as NumberVal;
-          break;
-        case "FloatLiteral":
-          value = {
-            value: parseFloat(input[index]),
-            type: "float",
-          } as FloatVal;
-          break;
-        case "CharacterLiteral":
-          value = { value: input[index], type: "char" } as CharVal;
-          break;
-        case "DEFINED":
-          // console.log("LOOK UP ", env.lookupVar((variable as Identifier).symbol))
-          switch (env.lookupVar((variable as Identifier).symbol).type) {
-            case "char":
-              if(input[index].length > 1) {
-                throw "Invalid input. Datatype CHAR can only hold one character";
-              }
-              value = { value: input[index], type: "char" } as CharVal;
-              break;
-            case "number":
-              if (parseInt(input[index]) != parseFloat(input[index])) {
-                throw "Invalid input. Input data does not match variable datatype";
-              }
-              value = {
-                value: parseInt(input[index]),
-                type: "number",
-              } as NumberVal;
-              break;
-            case "float":
-              if (isNaN(parseFloat(input[index]))) {
-                throw "Invalid input. Input data does not match variable datatype";
-              }
-              value = {
-                value: parseFloat(input[index]),
-                type: "float",
-              } as FloatVal;
-              break;
-            case "boolean":
-              let temp;
-              if (input[index] == '"FALSE"') {
-                temp = false;
-              } else if (input[index] == '"TRUE"') {
-                temp = true;
-              } else {
-                throw "Invalid input. Input data does not match variable datatype";
-              }
-
-              value = {
-                value: temp,
-                type: "boolean",
-              } as BooleanVal;
-              break;
-          }
-          break;
-        default:
-          throw new Error(`Unsupported data type: ${variable.dataType}`);
-      }
-      env.assignVar(variable.symbol, value);
-    });
-    return { type: "null", value: null } as RuntimeVal;
-  } else {
+  if (!input || input.length !== node.variables.length) {
     throw new Error(
       "Input count does not match the number of variables in SCAN statement."
     );
   }
+
+  node.variables.forEach((variable, index) => {
+    env.assignVar(variable.symbol, parse_scan_input(input[index], types[index]));
+  });
+  return { type: "null", value: null } as RuntimeVal;
 }
