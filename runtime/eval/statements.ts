@@ -1,7 +1,15 @@
 import { Program, VarDeclaration } from "../../frontend/ast.ts";
 import Environment from "../environment.ts";
 import { evaluate } from "../interpreter.ts";
-import { MK_NULL, RuntimeVal } from "../values.ts";
+import { coerce, MK_NULL, RuntimeVal, ValueType } from "../values.ts";
+
+/** Maps the parser's declaration type names to runtime value types. */
+const DECLARED_TYPES: Record<string, ValueType> = {
+  IntegerLiteral: "number",
+  FloatLiteral: "float",
+  CharacterLiteral: "char",
+  BooleanLiteral: "boolean",
+};
 
 export function eval_program(program: Program, env: Environment): RuntimeVal {
   let lastEvaluated: RuntimeVal = MK_NULL();
@@ -15,17 +23,15 @@ export function eval_var_declaration(
   declaration: VarDeclaration,
   env: Environment,
 ): RuntimeVal {
-  // if (declaration.value?.kind == "FloatLiteral" && declaration.dataType == "IntegerLiteral") 
-  if (
-    (declaration.value?.kind != declaration.dataType && declaration.value?.kind != "BinaryExpr") &&
-    (declaration.value?.kind == "IntegerLiteral" && declaration.dataType == "BooleanLiteral") 
-  ) throw `Initialzation not applicable DataType mismatch`
-  
+  const type = DECLARED_TYPES[declaration.dataType];
   const value = declaration.value
     ? evaluate(declaration.value, env)
     : MK_NULL();
 
-  // const value = evaluate(declaration.value, env)
- 
-  return env.declareVar(declaration.identifier, value);
+  // The starting value must fit the declared type: INT x = 'a' is an error.
+  return env.declareVar(
+    declaration.identifier,
+    type ? coerce(type, value, declaration.identifier) : value,
+    type,
+  );
 }
